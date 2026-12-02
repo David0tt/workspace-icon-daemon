@@ -115,13 +115,11 @@ Override compositor detection when necessary:
 
 On the first start, the daemon scans all XDG desktop entries, builds and
 installs the font, sends a desktop notification, and exits without renaming
-anything. Log out and back in once; the second start enters the normal
-monitoring loop.
+anything. Log out and back in once to load the font and start normal monitoring.
 
 When an application not present in the session's loaded font is discovered
 (e.g. after installing a new program), the daemon installs an updated font for
-the next login and sends a notification. It continues running and displays the
-reserved placeholder glyph for that application in the current session.
+the next login and sends a notification. The current session uses the placeholder.
 
 On either window manager, use workspace **numbers** for switching and moving
 windows, because names change dynamically:
@@ -170,8 +168,8 @@ python -m unittest discover
 
 ## Limitations
 
-- Newly installed application icons require a logout/login before they replace
-  the placeholder glyph.
+- Windows without a resolvable desktop entry or icon use the shared placeholder.
+  Use `--no-placeholder-icon` to omit it.
 - Numbers indicating program counts use subscripts/superscripts, which disrupt
   equal spacing between icons. A better solution might use Unicode diacritics
   or embed numbers directly in icons, but this has not been implemented yet.
@@ -191,8 +189,9 @@ font from program icons on-the-fly:
          - `/usr/local/share/applications`
          - `/usr/share/applications`
       3. `/var/lib/snapd/desktop/applications`
-   2. For each `.desktop` file, the daemon extracts the `Icon=`
-      and `StartupWMClass=` values.
+   2. For each desktop entry, the daemon indexes its desktop file ID,
+      `StartupWMClass=`, and the executable from `Exec=`. The `Icon=` value
+      supplies the image for that desktop file ID.
    3. Icons are discovered with the following precedence:
       1. An absolute SVG or PNG path specified directly by `Icon=`.
       2. SVG application icons. The daemon searches `$XDG_DATA_HOME` first,
@@ -221,18 +220,19 @@ font from program icons on-the-fly:
          each format/search tier, user-installed icons under `$XDG_DATA_HOME`
          take precedence over identically named icons in system data
          directories.
-2. It reserves `U+E000` for the placeholder icon and assigns stable PUA
-   (Private Use Area) Unicode code points to discovered applications.
+2. It reserves `U+E000` for the placeholder icon and assigns a Private Use Area
+   (PUA) code point to each desktop file ID with an icon.
 3. The first run builds the custom icon font, atomically installs it, refreshes
    fontconfig, notifies, and exits. No workspace or titlebar names are changed,
    since hot-swapping the loaded fonts for running applications (compositor,
    bar) is not possible and a restart (logout/login) is required.
-4. Later runs use the installed and loaded icon font and dynamically modify
-   workspace names and titlebar names to show these icons, based on window
-   events.
-5. A newly discovered program (e.g. after a new installation) triggers a
-   next-session font build and notification; in the current session the
-   placeholder icon is used.
+4. On window events, the daemon uses the same desktop entry for workspace and
+   titlebar icons. It tries an exact desktop file ID, an exact startup class, a
+   unique case-insensitive ID or class, and then a matching launcher executable.
+   When the compositor supplies a window PID, it can also match the process
+   executable or script. On systems with `pacman`, a file under `/usr/lib`
+   passed to a shared runtime can identify the application when its package
+   points to a single desktop entry.
 
 ## Using the font builder standalone
 

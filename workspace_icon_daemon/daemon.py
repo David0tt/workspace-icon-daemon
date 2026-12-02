@@ -3,8 +3,9 @@
 
 Creates custom icon font from all installed programs. After next restart those
 are automatically used to dynamically set workspace names and window titles
-on window events. 
+on window events.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -16,8 +17,10 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
+from functools import cached_property
 from pathlib import Path
 from types import FrameType
 
@@ -25,6 +28,7 @@ import i3ipc
 import yaml
 from fontTools.ttLib import TTFont
 
+from .desktop_entries import DesktopEntryIndex
 from .font_builder import FontBuilder
 from .platform import (
     Compositor,
@@ -283,7 +287,8 @@ class ProgramIconMap:
         """
         if program_name in self.programs:
             entry = self.programs[program_name]
-            return False, entry.unicode_id if entry.icon_path is not None else None
+            if entry.icon_path is not None or icon_path is None:
+                return False, entry.unicode_id if entry.icon_path is not None else None
 
         if icon_path is not None and not icon_path.exists():
             raise FileNotFoundError(f"Icon path does not exist: {icon_path}")
@@ -458,6 +463,7 @@ class WorkspaceIconDaemon:
         connection: i3ipc.Connection,
         compositor: Compositor,
         ignored_programs: set[str],
+        desktop_entries: DesktopEntryIndex | None = None,
     ) -> list[WorkspaceInfo]:
         """Get workspace info with programs for all workspaces.
 
@@ -465,6 +471,7 @@ class WorkspaceIconDaemon:
             connection: The i3ipc connection object.
             compositor: Active compositor/window manager.
             ignored_programs: Set of program names to ignore.
+            desktop_entries: Optional index for resolving windows to desktop IDs.
 
         Returns:
             List of WorkspaceInfo objects with workspace number, name, and programs.
@@ -476,16 +483,15 @@ class WorkspaceIconDaemon:
             windows = workspace.leaves()
             sorted_windows = WorkspaceIconDaemon._sort_windows_by_layout(windows)
 
-            programs = [
-                application_name
-                for window in sorted_windows
-                if (
-                    application_name := WorkspaceIconDaemon._get_window_name(
-                        window, compositor
-                    )
+            programs = []
+            for window in sorted_windows:
+                if program_name(window, compositor) in ignored_programs:
+                    continue
+                application_name = WorkspaceIconDaemon._get_window_name(
+                    window, compositor, desktop_entries
                 )
-                and application_name not in ignored_programs
-            ]
+                if application_name and application_name not in ignored_programs:
+                    programs.append(application_name)
 
             workspaces_info.append(
                 WorkspaceInfo(num=workspace.num, name=workspace.name, programs=programs)
@@ -495,7 +501,9 @@ class WorkspaceIconDaemon:
 
     @staticmethod
     def _get_window_name(
-        window: i3ipc.Con, compositor: Compositor
+        window: i3ipc.Con,
+        compositor: Compositor,
+        desktop_entries: DesktopEntryIndex | None = None,
     ) -> str | None:
         """Extract the program identifier from a window.
 
@@ -505,16 +513,37 @@ class WorkspaceIconDaemon:
         Args:
             window: The IPC window container.
             compositor: Active compositor/window manager.
+            desktop_entries: Optional index for resolving the window to a desktop ID.
 
         Returns:
-            The app_id or window class name, or None if neither is available.
+            The resolved desktop ID or the window's own identifier.
         """
         raw_name = program_name(window, compositor)
-        if not raw_name:
-            return None
-
-        corrected_name = PROGRAM_NAME_CORRECTIONS.get(raw_name, raw_name)
+        corrected_name = (
+            PROGRAM_NAME_CORRECTIONS.get(raw_name, raw_name) if raw_name else None
+        )
+        if desktop_entries is not None:
+            identifiers = (
+                corrected_name,
+                raw_name,
+                getattr(window, "window_class", None),
+                getattr(window, "window_instance", None),
+            )
+            desktop_id = desktop_entries.resolve(
+                tuple(dict.fromkeys(name for name in identifiers if name)),
+                getattr(window, "pid", None),
+            )
+            if desktop_id is not None:
+                return desktop_id
         return corrected_name
+
+    @cached_property
+    def _desktop_entries(self) -> DesktopEntryIndex:
+        return DesktopEntryIndex(self._desktop_application_paths())
+
+    @cached_property
+    def _icons_by_name(self) -> dict[str, Path]:
+        return self._installed_icon_index()
 
     @staticmethod
     def find_icon_for_program(program_name: str) -> Path | None:
@@ -714,9 +743,7 @@ class WorkspaceIconDaemon:
         Returns:
             Path to the icon file, or None if not found.
         """
-        for search_path in WorkspaceIconDaemon._preferred_icon_search_paths(
-            extension
-        ):
+        for search_path in WorkspaceIconDaemon._preferred_icon_search_paths(extension):
             candidate = search_path / f"{icon_name}.{extension}"
             if candidate.exists():
                 return candidate
@@ -1000,88 +1027,30 @@ class WorkspaceIconDaemon:
         return [directory / "applications" for directory in data_dirs]
 
     def discover_installed_programs(self) -> bool:
-        """Add every application represented by an installed desktop entry."""
-        desktop_files: dict[str, Path] = {}
-        for directory in self._desktop_application_paths():
-            if not directory.is_dir():
-                continue
-            try:
-                for path in sorted(directory.rglob("*.desktop")):
-                    desktop_files.setdefault(path.stem, path)
-            except OSError as exc:
-                logger.warning(
-                    "Could not scan desktop entries in %s: %s", directory, exc
-                )
+        """Prebuild icons for the desktop entries in the XDG application index."""
+        return self._add_desktop_icons(self._desktop_entries.icons)
 
+    def _add_desktop_icons(self, desktop_ids: Iterable[str]) -> bool:
         added_any = False
-        icon_index: dict[str, Path] | None = None
-        for desktop_id, desktop_file in desktop_files.items():
-            identifiers = [desktop_id, PROGRAM_NAME_CORRECTIONS.get(desktop_id)]
-            startup_class = self._parse_desktop_value(desktop_file, "StartupWMClass")
-            if startup_class:
-                identifiers.extend(
-                    [startup_class, PROGRAM_NAME_CORRECTIONS.get(startup_class)]
-                )
-            missing_identifiers = [
-                program
-                for program in dict.fromkeys(item for item in identifiers if item)
-                if program not in self.program_icon_map.programs
-            ]
-            if not missing_identifiers:
+        for desktop_id in desktop_ids:
+            existing = self.program_icon_map.programs.get(desktop_id)
+            if existing and existing.icon_path not in (None, PLACEHOLDER_ICON_PATH):
                 continue
-            if icon_index is None:
-                icon_index = self._installed_icon_index()
-            icon_name = self._parse_desktop_icon(desktop_file)
-            icon_path = self._resolve_icon_from_index(icon_name, icon_index)
-            if icon_path is None and self.use_placeholder_icon:
-                icon_path = PLACEHOLDER_ICON_PATH
-            for program in missing_identifiers:
-                was_added, _ = self.program_icon_map.add_program(program, icon_path)
-                added_any = added_any or was_added
-
+            icon_name = self._desktop_entries.icons.get(desktop_id)
+            if not icon_name:
+                continue
+            icon_path = self._resolve_icon_from_index(icon_name, self._icons_by_name)
+            if icon_path is None:
+                continue
+            if existing and existing.icon_path == PLACEHOLDER_ICON_PATH:
+                self.program_icon_map.programs[desktop_id] = ProgramIconEntry(
+                    icon_path, existing.unicode_id
+                )
+            else:
+                self.program_icon_map.add_program(desktop_id, icon_path)
+            added_any = True
         if added_any:
             self.program_icon_map.save()
-        logger.info("Discovered %d installed applications", len(desktop_files))
-        return added_any
-
-    def _add_missing_programs(self, missing_programs: list[str]) -> bool:
-        """Add missing programs to the icon map.
-
-        If use_placeholder_icon is True, programs without icons will use a
-        placeholder icon. Otherwise, they will be added with None as icon_path
-        and won't get a Unicode ID.
-
-        Args:
-            missing_programs: List of program names not in the icon map.
-
-        Returns:
-            True if any programs were successfully added.
-        """
-        added_any = False
-        for program in missing_programs:
-            icon_path = self.find_icon_for_program(program)
-
-            if icon_path is None:
-                if self.use_placeholder_icon:
-                    # Use placeholder icon for debugging
-                    assert (
-                        PLACEHOLDER_ICON_PATH.exists()
-                    ), "Placeholder icon is missing!"
-                    icon_path = PLACEHOLDER_ICON_PATH
-                    logger.warning(
-                        "Could not find icon for program: %s, using placeholder",
-                        program,
-                    )
-                else:
-                    # Don't use placeholder, program will be tracked without icon
-                    logger.warning(
-                        "Could not find icon for program: %s, tracking without icon",
-                        program,
-                    )
-
-            was_added, _ = self.program_icon_map.add_program(program, icon_path)
-            added_any = added_any or was_added
-
         return added_any
 
     def process_new_programs(self) -> bool:
@@ -1102,18 +1071,15 @@ class WorkspaceIconDaemon:
     def _add_running_programs(self) -> bool:
         """Discover programs represented by currently open windows."""
         workspaces_info = self.get_programs_by_workspace(
-            self.connection, self.compositor, self.IGNORED_PROGRAMS
+            self.connection,
+            self.compositor,
+            self.IGNORED_PROGRAMS,
+            self._desktop_entries,
         )
         programs = sorted(
             {program for workspace in workspaces_info for program in workspace.programs}
         )
-        missing = self.program_icon_map.get_missing_programs(programs)
-        if not missing:
-            return False
-        added = self._add_missing_programs(missing)
-        if added:
-            self.program_icon_map.save()
-        return added
+        return self._add_desktop_icons(programs)
 
     def _publish_font_update(self, *, new_application: bool) -> None:
         """Build and install a font which will become active next session."""
@@ -1168,7 +1134,10 @@ class WorkspaceIconDaemon:
             return
 
         workspaces_info = self.get_programs_by_workspace(
-            self.connection, self.compositor, self.IGNORED_PROGRAMS
+            self.connection,
+            self.compositor,
+            self.IGNORED_PROGRAMS,
+            self._desktop_entries,
         )
 
         for ws_info in workspaces_info:
@@ -1199,10 +1168,10 @@ class WorkspaceIconDaemon:
         family = html.escape(self.font_family_name, quote=True)
         visible_container_ids: set[int] = set()
         for window in self.connection.get_tree().leaves():
-            program = self._get_window_name(window, self.compositor)
-            unicode_id = (
-                self._active_unicode_id(program) if program else None
+            program = self._get_window_name(
+                window, self.compositor, self._desktop_entries
             )
+            unicode_id = self._active_unicode_id(program) if program else None
             container_id = getattr(window, "id", None)
             if unicode_id is None or not isinstance(container_id, int):
                 continue
@@ -1316,6 +1285,16 @@ class WorkspaceIconDaemon:
             _connection: The connection (unused, required by i3ipc API).
             event: The window event.
         """
+        if event.change == "new":
+            window = getattr(event, "container", None)
+            if window is not None:
+                program = self._get_window_name(
+                    window, self.compositor, self._desktop_entries
+                )
+                if program not in self._desktop_entries.icons:
+                    self.__dict__.pop("_desktop_entries", None)
+                if program not in self.program_icon_map.programs:
+                    self.__dict__.pop("_icons_by_name", None)
         if event.change in {"new", "close", "move", "title"}:
             self.process_new_programs()
             self.update_workspace_names()
@@ -1388,7 +1367,7 @@ class WorkspaceIconDaemon:
             self._publish_font_update(new_application=False)
             self.notify(
                 "WorkspaceIconDaemon: Icon font installed",
-                "Log out and back in again to show application icons"
+                "Log out and back in again to show application icons",
             )
             return False
 
@@ -1471,17 +1450,14 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=DEFAULT_FONT_OUTPUT_PATH,
         help=(
-            "Path where the custom font is saved "
-            f"(default: {DEFAULT_FONT_OUTPUT_PATH})"
+            f"Path where the custom font is saved (default: {DEFAULT_FONT_OUTPUT_PATH})"
         ),
     )
     parser.add_argument(
         "--font-family-name",
         type=str,
         default=DEFAULT_FONT_FAMILY_NAME,
-        help=(
-            "Name of the custom font family " f"(default: {DEFAULT_FONT_FAMILY_NAME})"
-        ),
+        help=(f"Name of the custom font family (default: {DEFAULT_FONT_FAMILY_NAME})"),
     )
     parser.add_argument(
         "--unique-icons",
@@ -1510,10 +1486,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--workspace-icons",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help=(
-            "Add generated application icons to workspace names "
-            "(default: enabled)."
-        ),
+        help=("Add generated application icons to workspace names (default: enabled)."),
     )
     parser.add_argument(
         "--titlebar-icons",

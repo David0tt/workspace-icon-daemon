@@ -13,6 +13,7 @@ from workspace_icon_daemon.daemon import (
     WorkspaceIconDaemon,
     parse_arguments,
 )
+from workspace_icon_daemon.desktop_entries import DesktopEntryIndex
 from workspace_icon_daemon.font_builder import FontBuilder
 from workspace_icon_daemon.platform import Compositor
 
@@ -168,6 +169,7 @@ class DaemonTests(TestCase):
         daemon.compositor = Compositor.SWAY
         daemon.font_family_name = "WorkspaceIconDaemon"
         daemon.titlebar_icons = True
+        daemon._desktop_entries = DesktopEntryIndex([])
         daemon._titlebar_icon_codepoints = {}
         codepoints = {"foot": 0xE000, "Firefox": 0xE001}
         daemon.program_icon_map = SimpleNamespace(

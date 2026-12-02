@@ -10,6 +10,7 @@ from PIL import Image
 from workspace_icon_daemon.daemon import (
     DEFAULT_BASE_FONT_PATH,
     PLACEHOLDER_CODEPOINT,
+    PLACEHOLDER_ICON_PATH,
     ProgramIconMap,
     WorkspaceIconDaemon,
     main,
@@ -47,6 +48,25 @@ class StartupTests(TestCase):
         self.destination.parent.mkdir()
         shutil.copy2(self.daemon.font_output_path, self.destination)
 
+    def test_discovery_upgrades_old_missing_icons(self) -> None:
+        mapping = self.daemon.program_icon_map
+        _, old_codepoint = mapping.add_program("old-placeholder", PLACEHOLDER_ICON_PATH)
+        mapping.add_program("old-missing", None)
+        applications = self.root / "applications"
+        applications.mkdir()
+        for name in ("old-placeholder", "old-missing"):
+            (applications / f"{name}.desktop").write_text(
+                f"[Desktop Entry]\nIcon={self.icon}\n", encoding="utf-8"
+            )
+        with patch.object(self.daemon, "_desktop_application_paths", return_value=[applications]):
+            self.assertTrue(self.daemon.discover_installed_programs())
+            self.assertFalse(self.daemon.discover_installed_programs())
+        saved = ProgramIconMap(mapping.filepath)
+        self.assertEqual(saved.get_icon_path("old-placeholder"), self.icon)
+        self.assertEqual(saved.get_unicode_id("old-placeholder"), old_codepoint)
+        self.assertEqual(saved.get_icon_path("old-missing"), self.icon)
+        self.assertIsNotNone(saved.get_unicode_id("old-missing"))
+
     def test_second_startup_uses_preinstalled_font_without_rebuilding(self) -> None:
         with patch.object(
             self.daemon, "discover_installed_programs", return_value=False
@@ -75,10 +95,18 @@ class StartupTests(TestCase):
         self.connection.command.assert_not_called()
 
     def test_new_program_is_installed_but_uses_loaded_placeholder(self) -> None:
-        with patch.object(
-            self.daemon, "discover_installed_programs", return_value=False
-        ):
-            self.assertTrue(self.daemon.ensure_startup_font())
+        applications = self.root / "applications"
+        applications.mkdir()
+        desktop_paths = patch.object(
+            self.daemon, "_desktop_application_paths", return_value=[applications]
+        )
+        desktop_paths.start()
+        self.addCleanup(desktop_paths.stop)
+        self.assertTrue(self.daemon.ensure_startup_font())
+
+        (applications / "new-app.desktop").write_text(
+            f"[Desktop Entry]\nIcon={self.icon}\n", encoding="utf-8"
+        )
 
         workspace = Mock(num=1, name="1")
         window = SimpleNamespace(
@@ -91,13 +119,11 @@ class StartupTests(TestCase):
         self.connection.get_tree.return_value.workspaces.return_value = [workspace]
         self.connection.get_tree.return_value.leaves.return_value = [window]
 
-        with patch.object(
-            self.daemon, "find_icon_for_program", return_value=self.icon
-        ), patch.object(self.daemon, "install_icon_font") as install, patch.object(
+        with patch.object(self.daemon, "install_icon_font") as install, patch.object(
             self.daemon, "notify"
         ) as notify:
             self.daemon.on_window_event(
-                self.connection, SimpleNamespace(change="new")
+                self.connection, SimpleNamespace(change="new", container=window)
             )
 
         install.assert_called_once()
@@ -108,14 +134,15 @@ class StartupTests(TestCase):
         self.assertNotEqual(
             self.daemon.program_icon_map.get_unicode_id("new-app"),
             PLACEHOLDER_CODEPOINT,
+    PLACEHOLDER_ICON_PATH,
         )
 
-    def test_installed_desktop_entries_and_startup_class_are_prebuilt(self) -> None:
+    def test_startup_class_and_executable_share_the_prebuilt_icon(self) -> None:
         applications = self.root / "applications"
         applications.mkdir()
         desktop = applications / "org.example.App.desktop"
         desktop.write_text(
-            "[Desktop Entry]\nIcon=example\nStartupWMClass=ExampleClass\n",
+            "[Desktop Entry]\nIcon=example\nStartupWMClass=ExampleClass\nExec=example-gui %U\n",
             encoding="utf-8",
         )
         empty_map = ProgramIconMap(self.root / "desktop-map.yaml")
@@ -129,7 +156,14 @@ class StartupTests(TestCase):
             self.assertTrue(self.daemon.discover_installed_programs())
 
         self.assertIsNotNone(empty_map.get_unicode_id("org.example.App"))
-        self.assertIsNotNone(empty_map.get_unicode_id("ExampleClass"))
+        self.assertIsNone(empty_map.get_unicode_id("ExampleClass"))
+        for app_id in ("ExampleClass", "exampleclass", "example-gui"):
+            self.assertEqual(
+                self.daemon._get_window_name(
+                    SimpleNamespace(app_id=app_id), Compositor.SWAY, self.daemon._desktop_entries
+                ),
+                "org.example.App",
+            )
 
     def test_bulk_index_preserves_old_application_icon_precedence(self) -> None:
         preferred_svg = self.root / "hicolor" / "scalable" / "apps"
