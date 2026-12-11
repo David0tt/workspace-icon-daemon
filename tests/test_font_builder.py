@@ -17,6 +17,7 @@ class FontBuilderTests(TestCase):
             ).build_complete_font()
             try:
                 self.assertEqual(builder.assigned_codepoints, [0xE000, 0xE001])
+                self.assertNotIn("GSUB", builder.ttfont)
             finally:
                 builder.ttfont.close()
 

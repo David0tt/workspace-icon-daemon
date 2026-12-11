@@ -5,6 +5,7 @@ This module provides functionality to build custom icon fonts by adding
 images (PNG/SVG) to the Private Use Area of a base CBDT/CBLC font like
 NotoColorEmoji.ttf.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -70,7 +71,9 @@ class FontBuilder:
         if codepoints is not None:
             if len(codepoints) != len(image_paths):
                 raise ValueError("Each image must have exactly one codepoint")
-            if any(type(cp) is not int or not 0xE000 <= cp <= 0xF8FF for cp in codepoints):
+            if any(
+                type(cp) is not int or not 0xE000 <= cp <= 0xF8FF for cp in codepoints
+            ):
                 raise ValueError("Codepoints must be integers in U+E000..U+F8FF")
             if len(set(codepoints)) != len(codepoints):
                 raise ValueError("Codepoints must be unique")
@@ -84,7 +87,7 @@ class FontBuilder:
         self.assigned_codepoints: list[int] = []
 
     @staticmethod
-    def clamp_int8(value: int | float) -> int:
+    def clamp_int8(value: float) -> int:
         """Clamp a number to the int8 range [-128, 127].
 
         This is required for fields in SmallGlyphMetrics.
@@ -103,7 +106,7 @@ class FontBuilder:
         return value_int
 
     @staticmethod
-    def clamp_uint8(value: int | float) -> int:
+    def clamp_uint8(value: float) -> int:
         """Clamp a number to the uint8 range [0, 255].
 
         This is required for fields in SmallGlyphMetrics.
@@ -334,6 +337,11 @@ class FontBuilder:
         self.ttfont.setGlyphOrder(new_glyph_order)
         self.ttfont["maxp"].numGlyphs = len(new_glyph_order)
 
+        # The original substitutions reference glyph IDs that icons will reuse.
+        # -> remove them, to not get unexpected behavior
+        if "GSUB" in self.ttfont:
+            del self.ttfont["GSUB"]
+
         # Clean up hmtx table - remove metrics for removed glyphs
         hmtx = self.ttfont["hmtx"]
         new_metrics = {}
@@ -413,7 +421,9 @@ class FontBuilder:
         s_typo_ascender = os2_table.sTypoAscender
         s_typo_descender = os2_table.sTypoDescender
 
-        pua_iter = iter(self.codepoints) if self.codepoints is not None else self._next_pua()
+        pua_iter = (
+            iter(self.codepoints) if self.codepoints is not None else self._next_pua()
+        )
         if self.codepoints is not None:
             if len(self.codepoints) != len(images):
                 raise ValueError("Each image must have exactly one codepoint")
@@ -437,7 +447,7 @@ class FontBuilder:
 
             if glyph_name in glyph_order:
                 raise ValueError(
-                    f"{glyph_name} already in glyph order. " f"This should not happen!"
+                    f"{glyph_name} already in glyph order. This should not happen!"
                 )
 
             glyph_order.append(glyph_name)
@@ -579,7 +589,7 @@ def parse_arguments() -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(
         description=(
-            "Create a PUA icon font from images by extending " "NotoColorEmoji.ttf"
+            "Create a PUA icon font from images by extending NotoColorEmoji.ttf"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
