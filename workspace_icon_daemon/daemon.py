@@ -408,6 +408,7 @@ class WorkspaceIconDaemon:
         use_placeholder_icon: bool = True,
         workspace_icons: bool = True,
         titlebar_icons: bool = False,
+        workspace_labels: dict[int, str] | None = None,
     ) -> None:
         """Initialize the workspace icon daemon.
 
@@ -426,6 +427,7 @@ class WorkspaceIconDaemon:
             workspace_icons: Add generated icons to workspace names.
             titlebar_icons: Add each application's generated icon to its window
                 title using the compositor's title_format command.
+            workspace_labels: Display labels for bars that hide the numeric prefix.
         """
         self.connection = connection
         self.compositor = compositor
@@ -438,6 +440,7 @@ class WorkspaceIconDaemon:
         self.use_placeholder_icon: bool = use_placeholder_icon
         self.workspace_icons: bool = workspace_icons
         self.titlebar_icons: bool = titlebar_icons
+        self.workspace_labels = workspace_labels
         self._titlebar_icon_codepoints: dict[int, int] = {}
         # This is intentionally a snapshot.  Installing a replacement font does
         # not make its glyphs available to processes in the current session.
@@ -1119,9 +1122,8 @@ class WorkspaceIconDaemon:
             workspace_name: Current name of the workspace.
             new_name: New name for the workspace.
         """
-        # quotes " need to be escaped
-        old_escaped = workspace_name.replace('"', '\\"')
-        new_escaped = new_name.replace('"', '\\"')
+        old_escaped = workspace_name.replace("\\", "\\\\").replace('"', '\\"')
+        new_escaped = new_name.replace("\\", "\\\\").replace('"', '\\"')
         connection.command(f'rename workspace "{old_escaped}" to "{new_escaped}"')
 
     def update_workspace_names(self) -> None:
@@ -1141,6 +1143,9 @@ class WorkspaceIconDaemon:
         )
 
         for ws_info in workspaces_info:
+            if ws_info.num < 0:
+                continue
+
             icons = [
                 chr(unicode_id)
                 for program in ws_info.programs
@@ -1150,7 +1155,7 @@ class WorkspaceIconDaemon:
             # Process icons based on the unique_icons_mode
             processed_icons = self._process_icons(icons)
 
-            new_name = self._construct_workspace_name(ws_info.num, processed_icons)
+            new_name = self._numbered_workspace_name(ws_info.num, processed_icons)
 
             if new_name != ws_info.name:
                 self.rename_workspace(self.connection, ws_info.name, new_name)
@@ -1263,18 +1268,21 @@ class WorkspaceIconDaemon:
         digits = self.SUPERSCRIPT_DIGITS if use_superscript else self.SUBSCRIPT_DIGITS
         return "".join(digits[int(d)] for d in str(count))
 
+    def _numbered_workspace_name(self, num: int, icons: list[str]) -> str:
+        """Keep the numeric ID before the bar's label and application icons."""
+        if self.workspace_labels is None:
+            return self._construct_workspace_name(num, icons)
+
+        label = self.workspace_labels.get(num)
+        if label is None and not icons:
+            return str(num)
+        display = self._construct_workspace_name(label or str(num), icons)
+        return f"{num}:{display}"
+
     @staticmethod
-    def _construct_workspace_name(num: int, icons: list[str]) -> str:
-        """Construct a workspace name from number and icons.
-
-        Args:
-            num: The workspace number.
-            icons: List of icon strings.
-
-        Returns:
-            The formatted workspace name ("NUM: ICONS" or just "NUM").
-        """
-        return f"{num}: {''.join(icons)}" if icons else str(num)
+    def _construct_workspace_name(label: int | str, icons: list[str]) -> str:
+        """Append application icons to a workspace label when available."""
+        return f"{label}: {''.join(icons)}" if icons else str(label)
 
     def on_window_event(
         self, _connection: i3ipc.Connection, event: i3ipc.Event
@@ -1315,9 +1323,11 @@ class WorkspaceIconDaemon:
 
         if self.workspace_icons:
             for workspace in self.connection.get_tree().workspaces():
-                new_name = self._construct_workspace_name(workspace.num, [])
-                if new_name != workspace.name:
-                    self.rename_workspace(self.connection, workspace.name, new_name)
+                if workspace.num < 0:
+                    continue
+                name = self._numbered_workspace_name(workspace.num, [])
+                if name != workspace.name:
+                    self.rename_workspace(self.connection, workspace.name, name)
 
     def run(self) -> None:
         """Run the daemon main loop."""
@@ -1414,6 +1424,13 @@ class WorkspaceIconDaemon:
             return False
 
 
+def parse_workspace_label(value: str) -> tuple[int, str]:
+    number, _, label = value.partition(":")
+    if not number.isascii() or not number.isdecimal() or not label.strip():
+        raise argparse.ArgumentTypeError("workspace labels must use NUMBER:LABEL")
+    return int(number), label
+
+
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
@@ -1487,6 +1504,13 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         action=argparse.BooleanOptionalAction,
         default=True,
         help=("Add generated application icons to workspace names (default: enabled)."),
+    )
+    parser.add_argument(
+        "--workspace-labels",
+        type=parse_workspace_label,
+        nargs="+",
+        metavar="NUMBER:LABEL",
+        help="Set display labels for a bar that hides the numeric workspace prefix.",
     )
     parser.add_argument(
         "--titlebar-icons",
@@ -1616,6 +1640,7 @@ def main() -> None:
         use_placeholder_icon=not args.no_placeholder_icon,
         workspace_icons=args.workspace_icons,
         titlebar_icons=args.titlebar_icons,
+        workspace_labels=dict(args.workspace_labels) if args.workspace_labels else None,
     )
 
     pid_path = args.font_output.parent / DEFAULT_PID_PATH.name

@@ -156,6 +156,56 @@ class DaemonTests(TestCase):
         daemon.workspace_icons = False
         daemon.update_workspace_names()
 
+    def test_workspace_icons_preserve_numbered_display_labels(self) -> None:
+        connection = FakeConnection()
+        overflow = FakeWorkspace()
+        overflow.num = 11
+        overflow.name = "11:f1"
+        numbered = FakeWorkspace()
+        numbered.name = "2: old"
+        connection.get_tree = lambda: SimpleNamespace(
+            workspaces=lambda: [overflow, numbered]
+        )
+        daemon = object.__new__(WorkspaceIconDaemon)
+        daemon.connection = connection
+        daemon.compositor = Compositor.SWAY
+        daemon.workspace_icons = True
+        daemon.titlebar_icons = False
+        args = parse_arguments(["--workspace-labels", "11:f1"])
+        daemon.workspace_labels = dict(args.workspace_labels)
+        daemon.unique_icons_mode = UniqueIconsMode.NONUNIQUE
+        daemon._desktop_entries = DesktopEntryIndex([])
+        daemon.program_icon_map = SimpleNamespace(get_unicode_id=lambda program: 0xE001)
+
+        daemon.update_workspace_names()
+        self.assertEqual(
+            connection.commands,
+            [
+                'rename workspace "11:f1" to "11:f1: \ue001\ue001"',
+                'rename workspace "2: old" to "2:2: \ue001\ue001"',
+            ],
+        )
+
+        overflow.name = "11:f1: \ue001\ue001"
+        numbered.name = "2:2: \ue001\ue001"
+        daemon.program_icon_map = SimpleNamespace(get_unicode_id=lambda program: 0xE002)
+        connection.commands.clear()
+        daemon.update_workspace_names()
+        self.assertEqual(
+            connection.commands[0],
+            'rename workspace "11:f1: \ue001\ue001" to "11:f1: \ue002\ue002"',
+        )
+
+        connection.commands.clear()
+        daemon.reset_desktop_state()
+        self.assertEqual(
+            connection.commands,
+            [
+                'rename workspace "11:f1: \ue001\ue001" to "11:f1"',
+                'rename workspace "2:2: \ue001\ue001" to "2"',
+            ],
+        )
+
     def test_titlebar_icons_use_scoped_font_and_mapped_codepoint(self) -> None:
         connection = FakeConnection()
         windows = [

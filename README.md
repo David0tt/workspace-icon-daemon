@@ -148,6 +148,30 @@ workspace-icon-daemon --reset-and-rebuild                  # reset, prebuild/ins
 workspace-icon-daemon --verbose                            # Enable debug output
 ```
 
+Workspace icons require numbered workspaces. In Sway, keep using workspace numbers in your keybindings. You can use custom display labels with `NUMBER:LABEL` pairs.
+
+```swayconfig
+set $wsf1 "11:f1"
+bindsym $mod+F1 workspace number $wsf1
+bindsym $mod+Shift+F1 move container to workspace number $wsf1
+```
+
+To keep custom labels when the daemon updates workspace names, add
+`--workspace-labels` followed by one or more space-separated `NUMBER:LABEL`
+pairs to your daemon command.
+
+```bash
+workspace-icon-daemon --workspace-labels 11:f1 12:f2
+```
+
+You probably want to hide the numeric prefix in your bar. In waybar, you can do this with
+
+```jsonc
+"sway/workspaces": {
+    "format": "{name}"
+}
+```
+
 The persistent paths are:
 
 - `$XDG_CONFIG_HOME/workspace-icon-daemon/program_icon_map.yaml`
@@ -156,15 +180,6 @@ The persistent paths are:
 - `$XDG_CACHE_HOME/workspace-icon-daemon/daemon.pid`
 
 The usual XDG defaults apply when those environment variables are unset.
-
-## Development
-
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -e .
-python -m unittest discover
-```
 
 ## Limitations
 
@@ -233,6 +248,21 @@ font from program icons on-the-fly:
    executable or script. On systems with `pacman`, a file under `/usr/lib`
    passed to a shared runtime can identify the application when its package
    points to a single desktop entry.
+
+
+## Development
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e .
+python -m unittest discover
+```
+
+### Development Notes
+- The actual code is well tested in my real environment and I use it daily on CashyOS+Sway and Ubuntu+Sway and fix any bugs I find. Until now it is very stable. 
+- All the code in the tests is AI generated, which autoamtically happens and helps the AIs when working on the actual code, it can be freely discarded.
+- Concerning the actual code: I wrote large portions of it by hand, or working closely with AI assistance. I reviewed all the code by hand and vouch for it. 
 
 ## Using the font builder standalone
 

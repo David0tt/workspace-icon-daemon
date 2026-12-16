@@ -277,6 +277,7 @@ class StartupTests(TestCase):
             unique_icons="numbers_subscript",
             no_placeholder_icon=False,
             workspace_icons=True,
+            workspace_labels=None,
             titlebar_icons=True,
             reset=False,
             reset_and_rebuild=False,
